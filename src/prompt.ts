@@ -1,11 +1,22 @@
-import { $ } from "bun";
 import { release, type } from "node:os";
 import { dirname, join } from "node:path";
 import { LOCAL } from "./names";
 import { WINDOWS } from "./platform";
 import { home } from "./tools/util";
 
-const run = (cmd: ReturnType<typeof $>, cwd: string) => cmd.cwd(cwd).quiet().nothrow().text().then((s) => s.trim());
+/**
+ * Runs git with no stdin, like the tools do. Bun Shell's `$` hands the child our stdin, and on
+ * Windows the child never finishes while the ACP connection is reading that same pipe.
+ */
+async function run(args: string[], cwd: string): Promise<string> {
+  try {
+    const proc = Bun.spawn(["git", ...args], { cwd, stdin: "ignore", stdout: "pipe", stderr: "ignore", windowsHide: true });
+    const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+    return code === 0 ? out.trim() : "";
+  } catch {
+    return ""; // No git on PATH.
+  }
+}
 
 /** CLAUDE.md files claude would load for this directory: the user's, then every ancestor's, nearest last. */
 async function memory(cwd: string): Promise<string> {
@@ -28,10 +39,10 @@ async function memory(cwd: string): Promise<string> {
 }
 
 async function git(cwd: string): Promise<string> {
-  const branch = await run($`git rev-parse --abbrev-ref HEAD`, cwd);
+  const branch = await run(["rev-parse", "--abbrev-ref", "HEAD"], cwd);
   if (!branch) return "";
-  const status = (await run($`git status --short`, cwd)).split("\n").slice(0, 40).join("\n");
-  const log = await run($`git log --oneline -5`, cwd);
+  const status = (await run(["status", "--short"], cwd)).split("\n").slice(0, 40).join("\n");
+  const log = await run(["log", "--oneline", "-5"], cwd);
   return `\n\n# gitStatus\nThis is the git status of the working directory at the start of the conversation.\nCurrent branch: ${branch}\n\nStatus:\n${status || "(clean)"}\n\nRecent commits:\n${log}`;
 }
 

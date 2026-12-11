@@ -34,13 +34,19 @@ export const rsh = () => {
 export const REMOTE_PATH = `PATH="$HOME/.local/bin:$PATH"`;
 
 /** A local path as a POSIX path for the host: `C:\Users\me` becomes `/C/Users/me`. */
-const posix = (path: string) => path.replaceAll("\\", "/").replace(/^([A-Za-z]):/, "/$1");
+const posix = (path: string) => path.replaceAll("\\", "/").replace(/^([A-Za-z]):/, (_, d: string) => `/${d.toUpperCase()}`);
+
+/**
+ * Shared mode (CC_REMOTE_SHARED=1): the host folder leaves out this machine's name, so every
+ * client that opens the same path shares one folder, and so one transcript per session.
+ */
+export const SHARED = Bun.env.CC_REMOTE_SHARED === "1";
 
 /** The host folder a local directory maps to, relative to the host's home. */
-export const hostDir = (cwd: string) => `.cc-remote/ws/${hostname()}${posix(cwd)}`;
+export const hostDir = (cwd: string) => (SHARED ? `.cc-remote/shared${posix(cwd)}` : `.cc-remote/ws/${hostname()}${posix(cwd)}`);
 
 /** Enters a stable per-directory folder on the host, so sessions and --continue have a home. */
-const enter = (cwd: string) => {
+export const enter = (cwd: string) => {
   const dir = `"$HOME"/${quote(hostDir(cwd))}`;
   return `mkdir -p ${dir} && cd ${dir}`;
 };

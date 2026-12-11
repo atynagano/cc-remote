@@ -52,7 +52,10 @@ export function remote(host: string) {
       // claude asks before any MCP tool; it never asks before its own reads.
       allowedTools: [...(options.allowedTools ?? []), ...READS.map((t) => PREFIX + t)],
       hooks: widenHooks(options.hooks),
-      ...(options.persistSession === false ? {} : { sessionStore: mirror }),
+      // claude-agent-acp turns on file checkpointing for clients that take per-turn file-change
+      // reports (JetBrains IDEs do), and the SDK refuses it alongside a sessionStore. It would
+      // snapshot the host's files anyway, while the edits happen here through our tools.
+      ...(options.persistSession === false ? {} : { sessionStore: mirror, enableFileCheckpointing: false }),
     };
   };
 }

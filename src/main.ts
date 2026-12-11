@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { setQueryOptionsTransform } from "@agentclientprotocol/claude-agent-acp";
+import { ClaudeAcpAgent, setQueryOptionsTransform } from "@agentclientprotocol/claude-agent-acp";
 import acpPkg from "@agentclientprotocol/claude-agent-acp/package.json";
 import { acpProtocolsFromEnv, serveAcp } from "@agentclientprotocol/claude-agent-acp/dist/serve.js";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
@@ -8,7 +8,8 @@ import { dirname, join } from "node:path";
 import pkg from "../package.json";
 import { remote } from "./options";
 import { WINDOWS } from "./platform";
-import { quote, REMOTE_PATH, rsh, runRemote } from "./ssh";
+import { quote, REMOTE_PATH, rsh, runRemote, SHARED } from "./ssh";
+import { pull } from "./sync";
 import { killAll } from "./tools";
 import { home } from "./tools/util";
 
@@ -78,10 +79,19 @@ async function doctor(target: string) {
  * claude-agent-acp runs `claude auth status`, `claude auth logout` and the like itself. This points
  * it at a script that runs them on the host, through `cc-remote --cli`.
  */
+const SHIM_HOST_ENV = "CC_REMOTE_AS_CLAUDE_FOR_HOST";
+
 function claudeShim(target: string) {
   const self = Bun.main.startsWith("/$bunfs/") || Bun.main.startsWith("B:/~BUN/") ? [process.execPath] : [process.execPath, Bun.main];
   const name = `claude-${Bun.hash(target).toString(36)}`;
   const command = [...self, "--host", target, "--cli"];
+  if (WINDOWS && self.length === 1) {
+    // Node and Bun refuse to execFile a .cmd without a shell (EINVAL), and claude-agent-acp runs
+    // `claude auth status` with plain execFile. So point it at this executable itself, and say
+    // through the environment that it is standing in for claude on this host.
+    process.env[SHIM_HOST_ENV] = target;
+    return self[0]!;
+  }
   if (WINDOWS) {
     // The temp folder is already per user there.
     const file = join(tmpdir(), "cc-remote", `${name}.cmd`);
@@ -97,10 +107,29 @@ function claudeShim(target: string) {
   return file;
 }
 
+/**
+ * Shared mode: before claude-agent-acp reads the local mirror to list, load or resume sessions,
+ * bring it up to date from the host, where another machine may have added turns since.
+ */
+function pullBeforeSessionLookups(target: string) {
+  type Method = (this: ClaudeAcpAgent, params: { cwd?: string | null }) => Promise<unknown>;
+  const proto = ClaudeAcpAgent.prototype as unknown as Record<string, Method>;
+  for (const name of ["listSessions", "loadSession", "resumeSession"]) {
+    const original = proto[name];
+    if (typeof original !== "function") continue;
+    proto[name] = async function (this: ClaudeAcpAgent, params) {
+      const sessions = (this as unknown as { sessions: Record<string, unknown> }).sessions;
+      if (params?.cwd) await pull(target, params.cwd, (id) => !!sessions[id]);
+      return original.call(this, params);
+    };
+  }
+}
+
 /** As claude-agent-acp's own entry point: ACP on stdio, everything else on stderr. */
 function serve(target: string) {
   process.env.CLAUDE_CODE_EXECUTABLE = claudeShim(target);
   setQueryOptionsTransform(remote(target));
+  if (SHARED) pullBeforeSessionLookups(target);
   console.log = console.error;
   console.info = console.error;
   console.warn = console.error;
@@ -123,7 +152,11 @@ process.emitWarning = ((warning: string | Error, ...rest: [{ code?: string }?]) 
   if (rest[0]?.code !== "CLAUDE_SDK_CAN_USE_TOOL_SHADOWED") emitWarning(warning, ...(rest as []));
 }) as typeof process.emitWarning;
 
-const args = parse(process.argv.slice(2));
+const shimHost = Bun.env[SHIM_HOST_ENV];
+delete process.env[SHIM_HOST_ENV];
+const args: ReturnType<typeof parse> = shimHost
+  ? { host: shimHost, cli: process.argv.slice(2), doctor: false, version: false, help: false }
+  : parse(process.argv.slice(2));
 if (args.help) {
   console.log(USAGE);
 } else if (args.version) {
